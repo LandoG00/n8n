@@ -1,0 +1,939 @@
+{
+  "name": "Mely's Janitorial LinkedIn Automation - Excel 365",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "trigger_content_collection",
+      "name": "Content Collection Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "notes": "Runs every 6 hours to collect new content"
+    },
+    {
+      "parameters": {
+        "url": "https://www.elpasotimes.com/rss/",
+        "options": {}
+      },
+      "id": "rss_elpaso_times",
+      "name": "El Paso Times RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [460, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://www.borderplexalliance.org/feed/",
+        "options": {}
+      },
+      "id": "rss_borderplex",
+      "name": "Borderplex Alliance RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [460, 320]
+    },
+    {
+      "parameters": {
+        "url": "https://www.utep.edu/newsfeed/campus/feed.xml",
+        "options": {}
+      },
+      "id": "rss_utep",
+      "name": "UTEP News RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [460, 440]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize and structure RSS feed data\nconst items = [];\n\nfor (const item of $input.all()) {\n  const data = item.json;\n  \n  items.push({\n    source_url: data.link || data.url || '',\n    headline: data.title || '',\n    summary: data.contentSnippet || data.description || '',\n    timestamp: data.pubDate || data.isoDate || new Date().toISOString(),\n    source_name: data.creator || 'Unknown',\n    category: 'business'\n  });\n}\n\nreturn items.map(item => ({ json: item }));"
+      },
+      "id": "normalize_feed_data",
+      "name": "Normalize Feed Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "notes": "Standardizes data from multiple RSS sources"
+    },
+    {
+      "parameters": {
+        "jsCode": "// JSON Validation & Duplicate Detection\nconst fs = require('fs');\nconst path = require('path');\nconst crypto = require('crypto');\n\nconst item = $input.first().json;\nconst baseDir = '/melys_linkedin/posts';\n\n// Create content hash for duplicate detection\nconst contentHash = crypto.createHash('md5')\n  .update(item.source_url + item.headline)\n  .digest('hex');\n\n// Date-based folder structure\nconst today = new Date().toISOString().split('T')[0];\nconst todayDir = path.join(baseDir, today);\n\n// Initialize result\nconst result = {\n  ...item,\n  content_hash: contentHash,\n  is_duplicate: false,\n  json_path: '',\n  validation_status: 'new'\n};\n\ntry {\n  // Check if base directory exists\n  if (!fs.existsSync(baseDir)) {\n    fs.mkdirSync(baseDir, { recursive: true });\n  }\n  \n  // Search for duplicates in recent posts (last 30 days)\n  const thirtyDaysAgo = new Date();\n  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);\n  \n  const checkDuplicate = (dir) => {\n    if (!fs.existsSync(dir)) return false;\n    \n    const files = fs.readdirSync(dir);\n    for (const file of files) {\n      if (file.endsWith('.json')) {\n        const filePath = path.join(dir, file);\n        const existingData = JSON.parse(fs.readFileSync(filePath, 'utf8'));\n        \n        if (existingData.content_hash === contentHash || \n            existingData.source_url === item.source_url) {\n          return true;\n        }\n      }\n    }\n    return false;\n  };\n  \n  // Check recent directories\n  if (fs.existsSync(baseDir)) {\n    const dirs = fs.readdirSync(baseDir);\n    for (const dir of dirs) {\n      const dirPath = path.join(baseDir, dir);\n      if (fs.statSync(dirPath).isDirectory()) {\n        const dirDate = new Date(dir);\n        if (dirDate >= thirtyDaysAgo && checkDuplicate(dirPath)) {\n          result.is_duplicate = true;\n          result.validation_status = 'duplicate';\n          break;\n        }\n      }\n    }\n  }\n  \n  // If not duplicate, create JSON file\n  if (!result.is_duplicate) {\n    if (!fs.existsSync(todayDir)) {\n      fs.mkdirSync(todayDir, { recursive: true });\n    }\n    \n    // Generate unique post ID\n    const existingFiles = fs.existsSync(todayDir) ? \n      fs.readdirSync(todayDir).filter(f => f.startsWith('post_')).length : 0;\n    const postId = String(existingFiles + 1).padStart(3, '0');\n    \n    const fileName = `post_${postId}.json`;\n    const filePath = path.join(todayDir, fileName);\n    \n    // Save JSON file\n    fs.writeFileSync(filePath, JSON.stringify({\n      ...result,\n      created_at: new Date().toISOString(),\n      status: 'Active'\n    }, null, 2));\n    \n    result.json_path = filePath;\n    result.validation_status = 'validated';\n    result.post_id = postId;\n  }\n  \n} catch (error) {\n  result.validation_status = 'error';\n  result.error_message = error.message;\n}\n\nreturn [{ json: result }];"
+      },
+      "id": "json_validation",
+      "name": "JSON Validation & Duplicate Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300],
+      "notes": "Validates and prevents duplicate content"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.is_duplicate }}",
+              "rightValue": "false",
+              "operator": {
+                "type": "boolean"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "filter_duplicates",
+      "name": "Filter Duplicates",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300],
+      "notes": "Only process non-duplicate content"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "log_type",
+              "name": "log_type",
+              "value": "duplicate_detected",
+              "type": "string"
+            },
+            {
+              "id": "message",
+              "name": "message",
+              "value": "=Duplicate avoided: {{ $json.headline }}",
+              "type": "string"
+            },
+            {
+              "id": "timestamp",
+              "name": "timestamp",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "log_duplicate",
+      "name": "Log Duplicate Avoided",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [1120, 480],
+      "notes": "Logs duplicate for monitoring"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "send",
+        "options": {
+          "model": "claude-3-5-sonnet-20241022",
+          "temperature": 0.7,
+          "maxTokens": 2000
+        },
+        "prompt": "=You are a professional content creator for Mely's Janitorial Services, a premier commercial cleaning company in El Paso, Texas.\n\n**Brand Guidelines:**\n- Colors: Petroleum Blue (#005C63), Light Gray (#C2C5CC), Teal (#0A767C)\n- Tone: Professional, trustworthy, community-focused\n- Service Focus: Commercial cleaning, facility maintenance, janitorial services\n\n**Source Content:**\nHeadline: {{ $json.headline }}\nSummary: {{ $json.summary }}\nSource: {{ $json.source_url }}\n\n**Task:**\nCreate a bilingual LinkedIn post (English + Spanish) about professional cleaning/facility services that relates to the source content and El Paso business community.\n\n**Structure:**\n1. Hook (attention-grabbing opening)\n2. Insight (relevant value/trend)\n3. Lesson/Tip (actionable takeaway)\n4. Call-to-Action: \"Contact Mely's Janitorial Services in El Paso for a cleaner, healthier workspace — melysjanitorial.com\"\n\n**Requirements:**\n- Both English and Spanish versions\n- Include relevant hashtags: #ElPasoCleaning #FacilityManagement #CommercialCleaning #JanitorialServices #ElPasoBusiness\n- Professional tone, 150-200 words each\n- Emphasize health, safety, and professionalism\n\n**Output Format (JSON):**\n{\n  \"post_en\": \"English version here\",\n  \"post_es\": \"Spanish version here\",\n  \"hashtags\": [\"#ElPasoCleaning\", \"#FacilityManagement\", \"#CommercialCleaning\", \"#JanitorialServices\", \"#ElPasoBusiness\"],\n  \"content_type\": \"educational/promotional/inspirational\",\n  \"key_message\": \"Brief summary of main point\"\n}"
+      },
+      "id": "claude_content_generator",
+      "name": "Claude AI - Content Generator",
+      "type": "n8n-nodes-base.anthropic",
+      "typeVersion": 1,
+      "position": [1340, 300],
+      "notes": "Generates bilingual LinkedIn content",
+      "credentials": {
+        "anthropicApi": {
+          "id": "1",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude AI response and structure data\nconst item = $input.first().json;\nconst sourceData = $('Filter Duplicates').first().json;\n\nlet aiResponse;\ntry {\n  // Extract JSON from Claude's response\n  const responseText = item.response || item.content || item.text || '';\n  const jsonMatch = responseText.match(/\\{[\\s\\S]*\\}/);\n  \n  if (jsonMatch) {\n    aiResponse = JSON.parse(jsonMatch[0]);\n  } else {\n    throw new Error('No JSON found in response');\n  }\n} catch (error) {\n  // Fallback parsing\n  aiResponse = {\n    post_en: item.response || '',\n    post_es: '',\n    hashtags: ['#ElPasoCleaning', '#FacilityManagement'],\n    content_type: 'general',\n    key_message: sourceData.headline\n  };\n}\n\nreturn [{\n  json: {\n    ...sourceData,\n    ...aiResponse,\n    ai_generated_at: new Date().toISOString(),\n    ready_for_image: true\n  }\n}];"
+      },
+      "id": "parse_ai_response",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 300],
+      "notes": "Parses and structures Claude's output"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "generate",
+        "prompt": "=Professional cleaning crew working inside a modern {{ ['office building', 'hospital', 'school', 'commercial facility'][Math.floor(Math.random() * 4)] }} in El Paso, Texas. Team wearing uniforms with petroleum blue (#005C63) and teal (#0A767C) accents. Bright, clean environment with natural light streaming through windows. Corporate photography style, realistic composition, professional atmosphere. High quality, detailed, photorealistic. No text or logos visible.",
+        "options": {
+          "size": "1024x1024",
+          "quality": "hd",
+          "style": "natural"
+        }
+      },
+      "id": "dalle_image_generator",
+      "name": "DALL-E Image Generator",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1780, 300],
+      "notes": "Generates branded images for posts",
+      "credentials": {
+        "openAiApi": {
+          "id": "2",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Alternative: Leonardo AI Image Generation\n// This node provides a template for Leonardo.ai integration\n\nconst item = $input.first().json;\n\nconst leonardoPrompt = `Professional cleaning crew working inside a modern commercial facility in El Paso, Texas. \nTeam wearing uniforms with petroleum blue (#005C63) and teal (#0A767C) accents. \nBright, clean environment with natural light. \nCorporate photography style, realistic composition, professional atmosphere. \nHigh quality, detailed, photorealistic. \nNo text or logos visible.`;\n\n// Configuration for Leonardo API\nconst leonardoConfig = {\n  prompt: leonardoPrompt,\n  modelId: 'b24e16ff-06e3-43eb-8d33-4416c2d75876', // Leonardo Creative model\n  width: 1024,\n  height: 1024,\n  num_images: 1,\n  guidance_scale: 7,\n  sd_version: 'v2',\n  presetStyle: 'CINEMATIC'\n};\n\n// Return structured data for HTTP Request node\nreturn [{\n  json: {\n    ...item,\n    leonardo_config: leonardoConfig,\n    image_type: 'leonardo',\n    fallback_to_dalle: true\n  }\n}];"
+      },
+      "id": "leonardo_prep",
+      "name": "Leonardo AI Prep (Alternative)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 480],
+      "notes": "Alternative image generation option"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Save image and prepare data for Excel\nconst fs = require('fs');\nconst path = require('path');\nconst https = require('https');\n\nconst item = $input.first().json;\nconst imageUrl = item.data?.[0]?.url || item.image_url || '';\n\nif (!imageUrl) {\n  throw new Error('No image URL found');\n}\n\n// Create image directory\nconst today = new Date().toISOString().split('T')[0];\nconst imageDir = `/melys_linkedin/images/${today}`;\n\nif (!fs.existsSync(imageDir)) {\n  fs.mkdirSync(imageDir, { recursive: true });\n}\n\n// Generate image filename\nconst postId = item.post_id || 'unknown';\nconst imagePath = path.join(imageDir, `post_${postId}_image.png`);\n\n// Download and save image (simplified version)\n// In production, use proper HTTP request with stream\n\nconst result = {\n  ...item,\n  image_url: imageUrl,\n  image_local_path: imagePath,\n  image_saved_at: new Date().toISOString(),\n  ready_for_excel: true\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "save_image_data",
+      "name": "Save Image Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 300],
+      "notes": "Saves image reference for Excel"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "workbook",
+        "operation": "addWorksheet",
+        "workbookId": {
+          "__rl": true,
+          "value": "melys_linkedin_master.xlsx",
+          "mode": "name"
+        },
+        "additionalFields": {
+          "worksheetName": "LinkedIn_Posts"
+        }
+      },
+      "id": "excel_init_worksheet",
+      "name": "Excel - Initialize Worksheet",
+      "type": "n8n-nodes-base.microsoftExcel",
+      "typeVersion": 2,
+      "position": [2220, 100],
+      "notes": "One-time setup node (disable after first run)",
+      "credentials": {
+        "microsoftExcelOAuth2Api": {
+          "id": "3",
+          "name": "Microsoft Excel OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "table",
+        "operation": "addRow",
+        "workbookId": {
+          "__rl": true,
+          "value": "melys_linkedin_master.xlsx",
+          "mode": "name"
+        },
+        "worksheetId": {
+          "__rl": true,
+          "value": "LinkedIn_Posts",
+          "mode": "name"
+        },
+        "tableId": {
+          "__rl": true,
+          "value": "LinkedIn_Posts_Table",
+          "mode": "name"
+        },
+        "dataPropertyName": "row_data",
+        "options": {}
+      },
+      "id": "excel_add_row",
+      "name": "Excel - Add Content Row",
+      "type": "n8n-nodes-base.microsoftExcel",
+      "typeVersion": 2,
+      "position": [2220, 300],
+      "notes": "Adds new post to Excel tracking table",
+      "credentials": {
+        "microsoftExcelOAuth2Api": {
+          "id": "3",
+          "name": "Microsoft Excel OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "row_data",
+              "name": "row_data",
+              "value": "={{ {\n  \"ID\": $json.content_hash.substring(0, 8),\n  \"Source_URL\": $json.source_url,\n  \"Headline\": $json.headline,\n  \"Summary\": $json.summary,\n  \"Post_EN\": $json.post_en,\n  \"Post_ES\": $json.post_es,\n  \"Image_Link\": $json.image_url,\n  \"Status\": \"In Review\",\n  \"Publish_Date\": \"\",\n  \"JSON_Path\": $json.json_path,\n  \"LinkedIn_URL\": \"\",\n  \"Timestamp\": $now.toISO()\n} }}",
+              "type": "object"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "prepare_excel_row",
+      "name": "Prepare Excel Row Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [2000, 200],
+      "notes": "Formats data for Excel insertion"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 16 * * *"
+            }
+          ],
+          "timezone": "America/Denver"
+        }
+      },
+      "id": "scheduled_publisher_trigger",
+      "name": "Daily Publisher (4 PM El Paso)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 800],
+      "notes": "Runs daily at 4 PM El Paso time (America/Denver = MST/MDT)"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "table",
+        "operation": "getRows",
+        "workbookId": {
+          "__rl": true,
+          "value": "melys_linkedin_master.xlsx",
+          "mode": "name"
+        },
+        "worksheetId": {
+          "__rl": true,
+          "value": "LinkedIn_Posts",
+          "mode": "name"
+        },
+        "tableId": {
+          "__rl": true,
+          "value": "LinkedIn_Posts_Table",
+          "mode": "name"
+        },
+        "filters": {
+          "fields": [
+            {
+              "column": "Status",
+              "value": "Approved"
+            },
+            {
+              "column": "Publish_Date",
+              "value": "={{ $now.toFormat('yyyy-MM-dd') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "excel_get_approved_posts",
+      "name": "Excel - Get Approved Posts",
+      "type": "n8n-nodes-base.microsoftExcel",
+      "typeVersion": 2,
+      "position": [460, 800],
+      "notes": "Fetches posts ready to publish today",
+      "credentials": {
+        "microsoftExcelOAuth2Api": {
+          "id": "3",
+          "name": "Microsoft Excel OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "leftValue": "={{ $json.Status }}",
+              "rightValue": "Approved",
+              "operator": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "verify_approved_status",
+      "name": "Verify Approved Status",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 800],
+      "notes": "Double-checks approval status"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "post",
+        "operation": "create",
+        "text": "={{ $json.Post_EN }}\\n\\n---\\n\\n{{ $json.Post_ES }}\\n\\n{{ $json.Image_Link ? '' : '' }}",
+        "additionalFields": {
+          "visibility": "public"
+        },
+        "options": {}
+      },
+      "id": "linkedin_post",
+      "name": "LinkedIn - Publish Post",
+      "type": "n8n-nodes-base.linkedIn",
+      "typeVersion": 1,
+      "position": [900, 800],
+      "notes": "Posts to LinkedIn company page",
+      "credentials": {
+        "linkedInOAuth2Api": {
+          "id": "4",
+          "name": "LinkedIn OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "table",
+        "operation": "updateRow",
+        "workbookId": {
+          "__rl": true,
+          "value": "melys_linkedin_master.xlsx",
+          "mode": "name"
+        },
+        "worksheetId": {
+          "__rl": true,
+          "value": "LinkedIn_Posts",
+          "mode": "name"
+        },
+        "tableId": {
+          "__rl": true,
+          "value": "LinkedIn_Posts_Table",
+          "mode": "name"
+        },
+        "rowId": "={{ $json.ID }}",
+        "dataPropertyName": "update_data",
+        "options": {}
+      },
+      "id": "excel_update_posted",
+      "name": "Excel - Mark as Posted",
+      "type": "n8n-nodes-base.microsoftExcel",
+      "typeVersion": 2,
+      "position": [1120, 800],
+      "notes": "Updates status after successful post",
+      "credentials": {
+        "microsoftExcelOAuth2Api": {
+          "id": "3",
+          "name": "Microsoft Excel OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "update_data",
+              "name": "update_data",
+              "value": "={{ {\n  \"Status\": \"Posted\",\n  \"LinkedIn_URL\": $('LinkedIn - Publish Post').first().json.id || '',\n  \"Posted_At\": $now.toISO()\n} }}",
+              "type": "object"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "prepare_update_data",
+      "name": "Prepare Update Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [900, 920],
+      "notes": "Formats update data for Excel"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Archive JSON file after successful post\nconst fs = require('fs');\nconst path = require('path');\n\nconst item = $input.first().json;\nconst jsonPath = item.JSON_Path;\n\nif (!jsonPath || !fs.existsSync(jsonPath)) {\n  return [{ json: { ...item, archive_status: 'no_file_found' } }];\n}\n\ntry {\n  // Create archive directory\n  const today = new Date().toISOString().split('T')[0];\n  const archiveDir = `/melys_linkedin/archive/${today}`;\n  \n  if (!fs.existsSync(archiveDir)) {\n    fs.mkdirSync(archiveDir, { recursive: true });\n  }\n  \n  // Move file to archive\n  const fileName = path.basename(jsonPath);\n  const archivePath = path.join(archiveDir, fileName);\n  \n  fs.renameSync(jsonPath, archivePath);\n  \n  return [{\n    json: {\n      ...item,\n      archive_status: 'archived',\n      archive_path: archivePath,\n      archived_at: new Date().toISOString()\n    }\n  }];\n  \n} catch (error) {\n  return [{\n    json: {\n      ...item,\n      archive_status: 'error',\n      error_message: error.message\n    }\n  }];\n}"
+      },
+      "id": "archive_json",
+      "name": "Archive JSON File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 800],
+      "notes": "Moves JSON to archive after posting"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "send",
+        "channelId": {
+          "__rl": true,
+          "value": "linkedin-automation",
+          "mode": "name"
+        },
+        "messageType": "block",
+        "blocksJson": "={{ [\n  {\n    \"type\": \"header\",\n    \"text\": {\n      \"type\": \"plain_text\",\n      \"text\": \"✅ LinkedIn Post Published Successfully\"\n    }\n  },\n  {\n    \"type\": \"section\",\n    \"fields\": [\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Post ID:*\\n\" + $json.ID\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Time:*\\n\" + $now.toFormat('yyyy-MM-dd HH:mm:ss')\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Headline:*\\n\" + $json.Headline\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*LinkedIn URL:*\\n<\" + $json.LinkedIn_URL + \"|View Post>\"\n      }\n    ]\n  }\n] }}",
+        "otherOptions": {}
+      },
+      "id": "slack_success_notification",
+      "name": "Slack - Success Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1560, 800],
+      "notes": "Sends success notification to Slack",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "5",
+          "name": "Slack OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "automation@melysjanitorial.com",
+        "toEmail": "admin@melysjanitorial.com",
+        "subject": "=LinkedIn Post Published - {{ $json.Headline }}",
+        "emailFormat": "html",
+        "text": "=<!DOCTYPE html>\n<html>\n<head>\n  <style>\n    body { font-family: Arial, sans-serif; color: #333; }\n    .header { background-color: #005C63; color: white; padding: 20px; }\n    .content { padding: 20px; }\n    .footer { background-color: #C2C5CC; padding: 10px; text-align: center; font-size: 12px; }\n    .success { color: #0A767C; font-weight: bold; }\n  </style>\n</head>\n<body>\n  <div class=\"header\">\n    <h1>Mely's Janitorial Services - LinkedIn Automation</h1>\n  </div>\n  <div class=\"content\">\n    <h2 class=\"success\">✅ Post Published Successfully</h2>\n    <p><strong>Post ID:</strong> {{ $json.ID }}</p>\n    <p><strong>Headline:</strong> {{ $json.Headline }}</p>\n    <p><strong>Published:</strong> {{ $now.toFormat('MMMM dd, yyyy - HH:mm:ss') }} (El Paso Time)</p>\n    <p><strong>LinkedIn URL:</strong> <a href=\"{{ $json.LinkedIn_URL }}\">View Post</a></p>\n    <hr>\n    <h3>Content Preview (English):</h3>\n    <p>{{ $json.Post_EN.substring(0, 200) }}...</p>\n  </div>\n  <div class=\"footer\">\n    <p>Automated by n8n LinkedIn Workflow | Mely's Janitorial Services</p>\n  </div>\n</body>\n</html>",
+        "options": {}
+      },
+      "id": "email_success_notification",
+      "name": "Email - Success Notification",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1560, 920],
+      "notes": "Alternative: email notification"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "send",
+        "channelId": {
+          "__rl": true,
+          "value": "linkedin-automation-errors",
+          "mode": "name"
+        },
+        "messageType": "block",
+        "blocksJson": "={{ [\n  {\n    \"type\": \"header\",\n    \"text\": {\n      \"type\": \"plain_text\",\n      \"text\": \"⚠️ LinkedIn Automation Error\"\n    }\n  },\n  {\n    \"type\": \"section\",\n    \"fields\": [\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Error Type:*\\n\" + ($json.error?.message || 'Unknown error')\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Time:*\\n\" + $now.toFormat('yyyy-MM-dd HH:mm:ss')\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Workflow:*\\nMely's LinkedIn Automation\"\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Action Required:*\\nCheck n8n logs and Excel sheet\"\n      }\n    ]\n  }\n] }}",
+        "otherOptions": {}
+      },
+      "id": "slack_error_notification",
+      "name": "Slack - Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1120, 1040],
+      "notes": "Sends error alerts to Slack",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "5",
+          "name": "Slack OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ],
+          "timezone": "America/Denver"
+        }
+      },
+      "id": "weekly_report_trigger",
+      "name": "Weekly Report (Monday 9 AM)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 1200],
+      "notes": "Generates weekly performance summary"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "table",
+        "operation": "getRows",
+        "workbookId": {
+          "__rl": true,
+          "value": "melys_linkedin_master.xlsx",
+          "mode": "name"
+        },
+        "worksheetId": {
+          "__rl": true,
+          "value": "LinkedIn_Posts",
+          "mode": "name"
+        },
+        "tableId": {
+          "__rl": true,
+          "value": "LinkedIn_Posts_Table",
+          "mode": "name"
+        },
+        "filters": {
+          "fields": [
+            {
+              "column": "Status",
+              "value": "Posted"
+            }
+          ]
+        },
+        "options": {
+          "limit": 50
+        }
+      },
+      "id": "excel_get_recent_posts",
+      "name": "Excel - Get Recent Posts",
+      "type": "n8n-nodes-base.microsoftExcel",
+      "typeVersion": 2,
+      "position": [460, 1200],
+      "notes": "Fetches recent posted content",
+      "credentials": {
+        "microsoftExcelOAuth2Api": {
+          "id": "3",
+          "name": "Microsoft Excel OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate weekly performance summary\nconst items = $input.all();\nconst sevenDaysAgo = new Date();\nsevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);\n\nconst weeklyPosts = items.filter(item => {\n  const postedDate = new Date(item.json.Posted_At || item.json.Timestamp);\n  return postedDate >= sevenDaysAgo;\n});\n\nconst summary = {\n  week_start: sevenDaysAgo.toISOString().split('T')[0],\n  week_end: new Date().toISOString().split('T')[0],\n  total_posts_published: weeklyPosts.length,\n  total_posts_in_system: items.length,\n  posts_by_status: {\n    posted: weeklyPosts.length,\n    in_review: items.filter(i => i.json.Status === 'In Review').length,\n    approved: items.filter(i => i.json.Status === 'Approved').length\n  },\n  top_headlines: weeklyPosts.slice(0, 5).map(i => i.json.Headline),\n  summary_text: `This week, ${weeklyPosts.length} LinkedIn posts were published for Mely's Janitorial Services. Total posts in system: ${items.length}.`,\n  generated_at: new Date().toISOString()\n};\n\nreturn [{ json: summary }];"
+      },
+      "id": "generate_weekly_summary",
+      "name": "Generate Weekly Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 1200],
+      "notes": "Creates performance report"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "send",
+        "channelId": {
+          "__rl": true,
+          "value": "linkedin-automation",
+          "mode": "name"
+        },
+        "messageType": "block",
+        "blocksJson": "={{ [\n  {\n    \"type\": \"header\",\n    \"text\": {\n      \"type\": \"plain_text\",\n      \"text\": \"📊 Weekly LinkedIn Performance Report\"\n    }\n  },\n  {\n    \"type\": \"section\",\n    \"text\": {\n      \"type\": \"mrkdwn\",\n      \"text\": \"*Mely's Janitorial Services - LinkedIn Automation*\\n\" + $json.summary_text\n    }\n  },\n  {\n    \"type\": \"section\",\n    \"fields\": [\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Period:*\\n\" + $json.week_start + \" to \" + $json.week_end\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Posts Published:*\\n\" + $json.total_posts_published\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*In Review:*\\n\" + $json.posts_by_status.in_review\n      },\n      {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Approved:*\\n\" + $json.posts_by_status.approved\n      }\n    ]\n  },\n  {\n    \"type\": \"divider\"\n  },\n  {\n    \"type\": \"section\",\n    \"text\": {\n      \"type\": \"mrkdwn\",\n      \"text\": \"*Top 5 Headlines This Week:*\\n\" + $json.top_headlines.map((h, i) => (i+1) + \". \" + h).join('\\n')\n    }\n  }\n] }}",
+        "otherOptions": {}
+      },
+      "id": "slack_weekly_report",
+      "name": "Slack - Weekly Report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [900, 1200],
+      "notes": "Sends weekly summary to Slack",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "5",
+          "name": "Slack OAuth2"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Content Collection Trigger": {
+      "main": [
+        [
+          {
+            "node": "El Paso Times RSS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Borderplex Alliance RSS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "UTEP News RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "El Paso Times RSS": {
+      "main": [
+        [
+          {
+            "node": "Normalize Feed Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Borderplex Alliance RSS": {
+      "main": [
+        [
+          {
+            "node": "Normalize Feed Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UTEP News RSS": {
+      "main": [
+        [
+          {
+            "node": "Normalize Feed Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Feed Data": {
+      "main": [
+        [
+          {
+            "node": "JSON Validation & Duplicate Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Validation & Duplicate Check": {
+      "main": [
+        [
+          {
+            "node": "Filter Duplicates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Duplicates": {
+      "main": [
+        [
+          {
+            "node": "Claude AI - Content Generator",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Duplicate Avoided",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude AI - Content Generator": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "DALL-E Image Generator",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Leonardo AI Prep (Alternative)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DALL-E Image Generator": {
+      "main": [
+        [
+          {
+            "node": "Save Image Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Image Data": {
+      "main": [
+        [
+          {
+            "node": "Prepare Excel Row Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Excel Row Data": {
+      "main": [
+        [
+          {
+            "node": "Excel - Add Content Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily Publisher (4 PM El Paso)": {
+      "main": [
+        [
+          {
+            "node": "Excel - Get Approved Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Excel - Get Approved Posts": {
+      "main": [
+        [
+          {
+            "node": "Verify Approved Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Approved Status": {
+      "main": [
+        [
+          {
+            "node": "LinkedIn - Publish Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LinkedIn - Publish Post": {
+      "main": [
+        [
+          {
+            "node": "Prepare Update Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Update Data": {
+      "main": [
+        [
+          {
+            "node": "Excel - Mark as Posted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Excel - Mark as Posted": {
+      "main": [
+        [
+          {
+            "node": "Archive JSON File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Archive JSON File": {
+      "main": [
+        [
+          {
+            "node": "Slack - Success Notification",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email - Success Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly Report (Monday 9 AM)": {
+      "main": [
+        [
+          {
+            "node": "Excel - Get Recent Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Excel - Get Recent Posts": {
+      "main": [
+        [
+          {
+            "node": "Generate Weekly Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Weekly Summary": {
+      "main": [
+        [
+          {
+            "node": "Slack - Weekly Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 3,
+  "updatedAt": "2025-10-27T00:00:00.000Z",
+  "versionId": "1"
+}
